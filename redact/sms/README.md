@@ -64,7 +64,7 @@ No matching PII found
 ./index.js redact sms-wa-test.png output.png -p
 ```
 
-![DM](https://raw.githubusercontent.com/yaya2devops/yahdlp/refs/heads/main/redact/sms/sms-wa-test.png)
+![DM](https://raw.githubusercontent.com/yaya2devops/yahdlp/refs/heads/main/redact/sms/sms-wa-test%20(2).png)
 
 
 #### Response
