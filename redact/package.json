@@ -1,6 +1,6 @@
 {
   "name": "yahdlp",
-  "version": "1.3.6",
+  "version": "1.3.8",
   "main": "index.js",
   "bin": {
     "yahdlp": "index.js"
@@ -12,6 +12,24 @@
     "url": "https://merit.ya-ya.tech"
   },
   "license": "MIT",
+  "homepage": "https://github.com/yaya2devops/yahdlp#readme",
+  "bugs": {
+    "url": "https://github.com/yaya2devops/yahdlp/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE",
+    "yahAPPROACH.png",
+    "sms-wa-test.png",
+    "sms",
+    "whatsapp",
+    "test-found",
+    "test-not-found"
+  ],
   "keywords": [
     "pii",
     "privacy",
@@ -24,11 +42,11 @@
   "dependencies": {
     "sharp": "^0.33.5",
     "tesseract.js": "^5.1.1",
-    "yahdlp": "^1.3.6",
     "yargs": "^17.7.2"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yaya2devops/yahdlp.git"
+    "url": "git+https://github.com/yaya2devops/yahdlp.git",
+    "directory": "redact"
   }
 }

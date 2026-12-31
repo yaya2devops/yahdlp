@@ -1,13 +1,21 @@
 #!/usr/bin/env node
+'use strict';
+
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const yargs = require('yargs');
 const { createWorker } = require('tesseract.js');
 const sharp = require('sharp');
-const path = require('path');
 
-process.removeAllListeners('warning');
-
-const TEMP_FILE = path.join(process.cwd(), '.yahdlp-temp.json');
+// Inspected values live in the OS temp folder (per user), not in the folder the
+// command was run from, so `inspect` and `redact` can run in different folders
+// and nothing is left behind in the user's working directory.
+const STATE_FILE = path.join(
+  os.tmpdir(),
+  `yahdlp-inspect-${typeof process.getuid === 'function' ? process.getuid() : 'user'}.json`
+);
+const TESSDATA_CACHE = path.join(os.tmpdir(), 'yahdlp-tessdata');
 
 const COLORS = {
   found: { r: 100, g: 100, b: 200, alpha: 1 },      // Light purple, opaque for found
@@ -15,57 +23,139 @@ const COLORS = {
   textBg: { r: 0, g: 0, b: 0, alpha: 0.7 }          // Text background
 };
 
-const patterns = {
-  EMAIL: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/,
-  PHONE: /(?:\+\d{1,3}[-. ]?)?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}\b/
-};
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// 8 or more digits, with optional + prefix and optional spaces, dots, dashes
+// or brackets between them (so "+216 55 123 456" and "+4131313131315" both match).
+const PHONE_RE = /\+?\d(?:[\s().-]?\d){7,}/g;
+
+function findEmails(text) {
+  return (String(text).match(EMAIL_RE) || []).map((value) => value.toLowerCase());
+}
+
+function findPhones(text) {
+  return (String(text).match(PHONE_RE) || []).map((value) => value.trim());
+}
+
+function normalizePhone(value) {
+  return String(value || '').replace(/\D/g, '');
+}
 
 function saveInspectedValues(values) {
-  fs.writeFileSync(TEMP_FILE, JSON.stringify(values));
+  fs.writeFileSync(STATE_FILE, JSON.stringify(values), { mode: 0o600 });
 }
 
 function getInspectedValues() {
+  const empty = { EMAIL: [], PHONE: [] };
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(TEMP_FILE));
+    raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
   } catch {
-    return { EMAIL: null, PHONE: null };
+    return empty;
   }
+  // Older versions stored a single string per type; accept both shapes.
+  for (const type of ['EMAIL', 'PHONE']) {
+    const value = raw[type];
+    if (Array.isArray(value)) empty[type] = value.filter(Boolean);
+    else if (typeof value === 'string' && value) empty[type] = [value];
+  }
+  return empty;
 }
 
-async function inspectText(text, types = ['EMAIL', 'PHONE']) {
+function inspectText(text, types = ['EMAIL', 'PHONE']) {
   const findings = [];
-  const values = { EMAIL: null, PHONE: null };
-  
-  types.forEach(type => {
-    const pattern = patterns[type];
-    const matches = text.match(pattern) || [];
-    if (matches.length > 0) {
-      values[type] = matches[0].toLowerCase();
-      findings.push({ type, value: matches[0] });
+  const values = { EMAIL: [], PHONE: [] };
+
+  for (const type of types) {
+    if (type === 'EMAIL') {
+      const matches = findEmails(text);
+      if (matches.length > 0) {
+        values.EMAIL = [...new Set(matches)];
+        findings.push({ type, value: matches[0] });
+      }
+    } else if (type === 'PHONE') {
+      const matches = findPhones(text);
+      if (matches.length > 0) {
+        const normalized = [...new Set(matches.map(normalizePhone))];
+        values.PHONE = normalized;
+        findings.push({ type, value: matches[0], normalized: normalized[0] });
+      }
     }
-  });
-  
+  }
+
   saveInspectedValues(values);
   return findings;
 }
 
-async function matchesInspectedValue(text, type) {
+function matchesInspectedValue(text, type) {
   const values = getInspectedValues();
-  if (!values[type]) return false;
-  
-  const pattern = patterns[type];
-  const matches = text.match(pattern) || [];
-  return matches.some(match => match.toLowerCase() === values[type]);
+
+  if (type === 'EMAIL') {
+    if (values.EMAIL.length === 0) return false;
+    return findEmails(text).some((value) => values.EMAIL.includes(value));
+  }
+
+  if (type === 'PHONE') {
+    const targets = values.PHONE.map(normalizePhone).filter((value) => value.length >= 8);
+    if (targets.length === 0) return false;
+    const runs = findPhones(text).map(normalizePhone).filter((value) => value.length >= 8);
+    return runs.some((run) => targets.some((target) => run === target || run.endsWith(target) || target.endsWith(run)));
+  }
+
+  return false;
+}
+
+function overlaySvg(width, height, hasMatch) {
+  return Buffer.from(`
+    <svg width="${width}" height="${height}">
+      <style>
+        .message-container {
+          font-family: Arial;
+          font-weight: bold;
+        }
+        .title {
+          fill: white;
+          font-size: 38px;
+        }
+        .subtitle {
+          fill: white;
+          font-size: 28px;
+        }
+      </style>
+      <g class="message-container">
+        ${hasMatch ? `
+          <text x="50%" y="45%" class="title" text-anchor="middle">
+            The asset has been thoroughly processed and redacted.
+          </text>
+          <text x="50%" y="55%" class="subtitle" text-anchor="middle">
+            As an inclusion of PIIs are detected by yahSystems.
+          </text>
+        ` : `
+          <text x="50%" y="50%" class="title" text-anchor="middle">
+            Inspected PII not found in this asset
+          </text>
+        `}
+      </g>
+    </svg>
+  `);
 }
 
 async function redactImage(inputPath, outputPath, types) {
+  if (!fs.existsSync(inputPath)) {
+    throw new Error(`Input image not found: ${inputPath}`);
+  }
+  const outputDir = path.dirname(path.resolve(outputPath));
+  if (!fs.existsSync(outputDir)) {
+    throw new Error(`Output folder not found: ${outputDir}`);
+  }
+
+  let worker;
   try {
-    const worker = await createWorker();
+    worker = await createWorker('eng', 1, { cachePath: TESSDATA_CACHE });
     const { data } = await worker.recognize(inputPath);
-    
+
     let hasMatch = false;
     for (const type of types) {
-      if (await matchesInspectedValue(data.text, type)) {
+      if (matchesInspectedValue(data.text || '', type)) {
         hasMatch = true;
         break;
       }
@@ -73,67 +163,56 @@ async function redactImage(inputPath, outputPath, types) {
 
     const image = sharp(inputPath);
     const metadata = await image.metadata();
+    if (!metadata.width || !metadata.height) {
+      throw new Error(`Could not read the image size of ${inputPath}`);
+    }
     const colors = hasMatch ? COLORS.found : COLORS.notFound;
 
     await image
-      .composite([{
-        input: {
-          create: {
-            width: metadata.width,
-            height: metadata.height,
-            channels: 4,
-            background: colors
-          }
+      .composite([
+        {
+          input: {
+            create: {
+              width: metadata.width,
+              height: metadata.height,
+              channels: 4,
+              background: colors
+            }
+          },
+          top: 0,
+          left: 0
         },
-        top: 0,
-        left: 0
-      }, {
-        input: Buffer.from(`
-          <svg width="${metadata.width}" height="${metadata.height}">
-            <style>
-              .message-container {
-                font-family: Arial;
-                font-weight: bold;
-              }
-              .title { 
-                fill: white; 
-                font-size: 38px;
-              }
-              .subtitle { 
-                fill: white; 
-                font-size: 28px;
-              }
-            </style>
-            <g class="message-container">
-              ${hasMatch ? `
-                <text x="50%" y="45%" class="title" text-anchor="middle">
-                  The asset has been thoroughly processed and redacted.
-                </text>
-                <text x="50%" y="55%" class="subtitle" text-anchor="middle">
-                  As an inclusion of PIIs are detected by yahSystems.
-                </text>
-              ` : `
-                <text x="50%" y="50%" class="title" text-anchor="middle">
-                  Inspected PII not found in this asset
-                </text>
-              `}
-            </g>
-          </svg>
-        `),
-        top: 0,
-        left: 0
-      }])
+        {
+          input: overlaySvg(metadata.width, metadata.height, hasMatch),
+          top: 0,
+          left: 0
+        }
+      ])
       .toFile(outputPath);
 
-    if (fs.existsSync('eng.traineddata')) fs.unlinkSync('eng.traineddata');
     console.log(hasMatch ? 'Found and redacted PII' : 'No matching PII found');
-    await worker.terminate();
-  } catch (error) {
-    console.error('Error:', error);
+    return hasMatch;
+  } finally {
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        /* the worker is gone already; nothing to clean up */
+      }
+    }
   }
 }
 
+function collectTypes(argv) {
+  const types = [];
+  if (argv.email) types.push('EMAIL');
+  if (argv.phone) types.push('PHONE');
+  if (types.length === 0) types.push('EMAIL', 'PHONE');
+  return types;
+}
+
 yargs
+  .scriptName('yahdlp')
   .usage('\nUsage: $0 <command> [options]')
   .command('inspect', 'Inspect text for PII', {
     text: {
@@ -151,13 +230,8 @@ yargs
       type: 'boolean',
       describe: 'Inspect for phone'
     }
-  }, async (argv) => {
-    const types = [];
-    if (argv.email) types.push('EMAIL');
-    if (argv.phone) types.push('PHONE');
-    if (types.length === 0) types.push('EMAIL', 'PHONE');
-    
-    const findings = await inspectText(argv.text, types);
+  }, (argv) => {
+    const findings = inspectText(String(argv.text), collectTypes(argv));
     console.log(JSON.stringify(findings, null, 2));
   })
   .command('redact <input> <output>', 'Redact PII from image', {
@@ -172,19 +246,20 @@ yargs
       describe: 'Redact phone'
     }
   }, async (argv) => {
-    const values = getInspectedValues();
-    if (!values.EMAIL && !values.PHONE) {
+    const inspected = getInspectedValues();
+    if (inspected.EMAIL.length === 0 && inspected.PHONE.length === 0) {
       console.error('Please run inspect command first');
+      process.exitCode = 1;
       return;
     }
-    
-    const types = [];
-    if (argv.email) types.push('EMAIL');
-    if (argv.phone) types.push('PHONE');
-    if (types.length === 0) types.push('EMAIL', 'PHONE');
-    
-    await redactImage(argv.input, argv.output, types);
+
+    try {
+      await redactImage(String(argv.input), String(argv.output), collectTypes(argv));
+    } catch (error) {
+      console.error('Error:', error && error.message ? error.message : error);
+      process.exitCode = 1;
+    }
   })
   .demandCommand()
   .help()
-  .argv;
+  .parse();

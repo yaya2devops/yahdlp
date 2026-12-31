@@ -20,6 +20,11 @@ Enterprise-grade PII detection and redaction tool [dlp.yah.qa](https://dlp.yah.q
 npm install -g yahdlp
 ```
 
+## Requirements
+
+- Node.js 18 or newer (Windows, macOS or Linux)
+- First redaction downloads the Tesseract English OCR data once (~11 MB) and caches it in your OS temp folder
+
 ## Usage Guide
 
 ### PII Inspection
@@ -29,11 +34,12 @@ npm install -g yahdlp
 yahdlp inspect -t "dev@Yayha.com" -e
 
 # Inspect for phone number
-yahdlp inspect -t "+1234567890" -p
+yahdlp inspect -t "+99999999" -p
 
 # Inspect for both email and phone
-yahdlp inspect -t "Email: dev@Yayha.com Phone: +1234567890"
+yahdlp inspect -t "Email: dev@Yayha.com Phone: +99999999"
 ```
+
 
 ## Image Redaction `No` Demo
 
@@ -71,14 +77,27 @@ Found and redacted PII
 
 
 #### Phone Numbers Considerations
+
+
+- SMS Example [is here](sms/README.md).
+
+```bash
+# Complete redaction workflow
+yahdlp inspect -t "+4131313131315" -p
+yahdlp redact yahAPPROACH.png output.png
+No matching PII found
+
+yahdlp inspect -t "+252525252531" -p
+yahdlp redact sms-wa-test.png output.png
+No matching PII found
+```
+
+
+- WhatsApp Example [is here](whatsapp/README.md).
 ```bash
 # Phone redaction workflow
-yahdlp inspect -t "+1234567890" -p
+yahdlp inspect -t "+4131313131315" -p
 yahdlp redact input.png output.png -p
-
-# Complete redaction workflow
-yahdlp inspect -t "Email: dev@Yayha.com Phone: +1234567890"
-yahdlp redact input.png output.png
 ```
 
 
@@ -102,7 +121,7 @@ yahdlp redact input.png output.png
 
 - Only redacts when inspected PII matches image content
 - Non-matching PII remains visible but marked as inspected
-- No sensitive data stored between sessions
+- The inspected values are kept in one small state file in your OS temp folder (readable by your user only) so `redact` can use them after `inspect`. Each `inspect` overwrites it, and nothing is ever sent anywhere. Run `inspect` again to clear it.
 
 ## License
 
