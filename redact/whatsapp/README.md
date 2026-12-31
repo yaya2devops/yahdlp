@@ -7,7 +7,7 @@
 ./index.js redact sms-wa-test.png output.png -p
 ```
 
-![](sms-wa-test.png)
+![](<sms-wa-test (6).png>)
 
 ### Response
 ```plaintext
@@ -48,7 +48,7 @@ No matching PII found
 Found and redacted PII
 ```
 
-![](output.png)
+![](<output (5).png>)
 
 ## Key Points
 - The sequence demonstrates a complete PII detection and redaction workflow:
